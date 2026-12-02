@@ -1,5 +1,6 @@
-import { Check, Download, Image, Loader2, Search, Settings, ShieldAlert, X } from "lucide-react";
+import { Check, Clock, Download, Image, Loader2, Search, Settings, ShieldAlert, X } from "lucide-react";
 import { formatCurrency } from "../../utils/formatters";
+import { DAYS_CONFIG, normalizeSchedule } from "../../utils/businessHours";
 
 // Sección "configuracion" del panel de administración
 export const ConfiguracionTab = ({
@@ -172,7 +173,7 @@ export const ConfiguracionTab = ({
       </div>
 
       <div>
-        <label className="block text-[10px] font-bold uppercase tracking-wider text-white/40 mb-1.5">QR de Yape / Plin (Método de Pago)</label>
+        <label className="block text-[10px] font-bold uppercase tracking-wider text-white/40 mb-1.5">QR de Pago (Simple / BNB / Billetera)</label>
         <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
           <div className="flex-1 w-full space-y-2">
             <div className="flex gap-3 items-center">
@@ -292,6 +293,101 @@ export const ConfiguracionTab = ({
           </select>
         </div>
       </div>
+
+      {/* Horarios de Atención Automáticos */}
+      {(() => {
+        const schedule = normalizeSchedule(settingsForm.schedule);
+        const updateSchedule = (patch) =>
+          setSettingsForm((prev) => ({
+            ...prev,
+            schedule: { ...normalizeSchedule(prev.schedule), ...patch }
+          }));
+        const updateDay = (dayKey, patch) =>
+          setSettingsForm((prev) => {
+            const cur = normalizeSchedule(prev.schedule);
+            return {
+              ...prev,
+              schedule: {
+                ...cur,
+                days: {
+                  ...cur.days,
+                  [dayKey]: { ...cur.days[dayKey], ...patch }
+                }
+              }
+            };
+          });
+
+        return (
+          <div className="border-t border-white/5 pt-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-pizza-gold">
+                <Clock size={18} />
+                <h4 className="font-pizza-title font-bold text-xs uppercase">Horarios de Atención Automáticos</h4>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={schedule.enabled}
+                  onChange={(e) => updateSchedule({ enabled: e.target.checked })}
+                  className="accent-pizza-red w-4 h-4 rounded cursor-pointer"
+                />
+                <span>Activar estado Abierto / Cerrado</span>
+              </label>
+            </div>
+
+            {schedule.enabled && (
+              <div className="space-y-3 bg-[#101010] border border-white/5 rounded-2xl p-4">
+                <label className="flex items-center gap-2 text-[11px] text-white/70 cursor-pointer select-none pb-2 border-b border-white/5">
+                  <input
+                    type="checkbox"
+                    checked={schedule.blockOrdersWhenClosed}
+                    onChange={(e) => updateSchedule({ blockOrdersWhenClosed: e.target.checked })}
+                    className="accent-pizza-red w-3.5 h-3.5 rounded cursor-pointer"
+                  />
+                  <span>Bloquear pedidos en el menú digital cuando el local esté cerrado</span>
+                </label>
+
+                <div className="space-y-2">
+                  {DAYS_CONFIG.map(({ key, label }) => {
+                    const day = schedule.days[key];
+                    return (
+                      <div key={key} className="grid grid-cols-12 items-center gap-2 text-xs">
+                        <label className="col-span-4 flex items-center gap-2 text-white/80 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={day.enabled}
+                            onChange={(e) => updateDay(key, { enabled: e.target.checked })}
+                            className="accent-pizza-red w-3.5 h-3.5 rounded cursor-pointer"
+                          />
+                          <span className={day.enabled ? "font-semibold" : "text-white/35 line-through"}>{label}</span>
+                        </label>
+                        {day.enabled ? (
+                          <>
+                            <input
+                              type="time"
+                              value={day.open}
+                              onChange={(e) => updateDay(key, { open: e.target.value })}
+                              className="col-span-4 bg-[#181818] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-pizza-gold/50"
+                            />
+                            <input
+                              type="time"
+                              value={day.close}
+                              onChange={(e) => updateDay(key, { close: e.target.value })}
+                              className="col-span-4 bg-[#181818] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-pizza-gold/50"
+                            />
+                          </>
+                        ) : (
+                          <span className="col-span-8 text-[11px] text-white/35 italic">Cerrado todo el día</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Banner de Inicio */}
       <div className="border-t border-white/5 pt-4 space-y-4">

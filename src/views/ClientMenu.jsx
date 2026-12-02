@@ -1,23 +1,30 @@
-import { useState, useEffect } from "react";
-import { rCol, rDoc } from "../firebase/tenant";
+import { useState, useEffect, useMemo } from "react";
+import { rCol, rDoc, useRestaurantId } from "../firebase/tenant";
 import { useCart } from "../context/CartContext";
 import { getDocs, addDoc, serverTimestamp, query, where, orderBy, limit, onSnapshot, updateDoc, increment } from "firebase/firestore";
 import { formatCurrency, formatWhatsAppMessage, parseComboItem, getProductPriceWithExtras, getOptionPriceAdjustment } from "../utils/formatters";
+import { getBusinessOpenStatus } from "../utils/businessHours";
+import { loadClientProfile, saveClientProfile } from "../utils/clientStorage";
 import { MapboxSearch } from "../components/MapboxSearch";
+import { SafeImage } from "../components/SafeImage";
+import { UpsellSection, QrPaymentCard, RecentOrdersList, OpenStatusBadge } from "../components/ClientMenuExtras";
 import { 
   ShoppingBag, Trash2, Plus, Minus, X, 
   Check, ChevronRight, MessageSquare, Tag, Loader2,
   Home, Percent, User, Menu, Search, Calendar, Clock,
-  Utensils, Truck, ClipboardList
+  Utensils, Truck, ClipboardList, RotateCcw, AlertCircle
 } from "lucide-react";
 
 export const ClientMenu = () => {
+  const restaurantId = useRestaurantId();
   const {
     cart, addToCart, removeFromCart, updateQuantity, clearCart,
     applyCoupon, removeCoupon, couponCode, couponDiscount,
     shippingCost, shippingDistance, serviceMode, setServiceMode,
-    tableNumber, setTableNumber, customerName, setCustomerName,
+    tableNumber, setTableNumber, urlTableName, setUrlTableName,
+    customerName, setCustomerName,
     customerPhone, setCustomerPhone, customerAddress, customerCoords,
+    recentOrders, registerRecentOrder,
     businessConfig, getTotals
   } = useCart();
 
@@ -32,7 +39,26 @@ export const ClientMenu = () => {
   const [optionsSelected, setOptionsSelected] = useState({});
   const [comboItemsSelected, setComboItemsSelected] = useState([]);
   const [quantity, setQuantity] = useState(1);
-  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentMethod, setPaymentMethod] = useState(
+    () => loadClientProfile(restaurantId)?.paymentMethod || "cash"
+  );
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [repeatToast, setRepeatToast] = useState("");
+
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 60000);
+    return () => clearInterval(id);
+  }, []);
+
+  const openStatus = useMemo(
+    () => getBusinessOpenStatus(businessConfig, new Date(nowTick)),
+    [businessConfig, nowTick]
+  );
+
+  // Persistir preferencia de método de pago
+  useEffect(() => {
+    saveClientProfile(restaurantId, { paymentMethod });
+  }, [restaurantId, paymentMethod]);
   
   const [cartOpen, setCartOpen] = useState(false);
   const [couponInput, setCouponInput] = useState("");
@@ -142,20 +168,21 @@ export const ClientMenu = () => {
     }
   };
 
-  // Suscribirse a eventos activos de Firestore en tiempo real
+  // Suscribirse a eventos activos de Firestore en tiempo real (ordenados en cliente para evitar índice compuesto)
   useEffect(() => {
-    const q = query(rCol("events"), where("active", "==", true), orderBy("date", "asc"));
+    const q = query(rCol("events"), where("active", "==", true));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const evs = [];
       snapshot.forEach((doc) => {
         evs.push({ id: doc.id, ...doc.data() });
       });
+      evs.sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
       setEvents(evs);
     }, (error) => {
       console.error("Error al cargar eventos en cliente:", error);
     });
     return () => unsubscribe();
-  }, []);
+  }, [restaurantId]);
 
   const handleOpenRegisterEvent = (event) => {
     setRegForm({
@@ -246,7 +273,70 @@ export const ClientMenu = () => {
       setTablesList(list);
     });
     return () => unsubscribe();
-  }, []);
+  }, [restaurantId]);
+
+  // Emparejar parámetro ?mesa=X del QR con el nombre exacto de la mesa en Firestore
+  useEffect(() => {
+    if (!urlTableName || tablesList.length === 0) return;
+    const norm = (s) => String(s || "").trim().toLowerCase().replace(/^mesa\s*/i, "");
+    const target = norm(urlTableName);
+    const match = tablesList.find(
+      (t) => t.name.trim().toLowerCase() === urlTableName.trim().toLowerCase() || norm(t.name) === target
+    );
+    if (match && tableNumber !== match.name) {
+      setTableNumber(match.name);
+      setServiceMode("dinein");
+    }
+  }, [urlTableName, tablesList, tableNumber, setTableNumber, setServiceMode]);
+
+  const handleQuickAddUpsell = (prod) => {
+    const hasOptions = prod.options && Object.keys(prod.options).length > 0;
+    const hasCombos = prod.comboItems && prod.comboItems.length > 0;
+    if (hasOptions || hasCombos) {
+      handleOpenCustomize(prod);
+      return;
+    }
+    const cartCountForProduct = cart
+      .filter((item) => item.id === prod.id)
+      .reduce((sum, item) => sum + item.quantity, 0);
+    const availableStock = prod.stock !== undefined ? prod.stock : 9999;
+    if (cartCountForProduct + 1 > availableStock) {
+      alert("No hay más stock disponible para este producto.");
+      return;
+    }
+    addToCart(prod, 1, {}, []);
+  };
+
+  const handleRepeatOrder = (recentOrder) => {
+    let added = 0;
+    let skipped = 0;
+    (recentOrder.items || []).forEach((oldItem) => {
+      const liveProd = products.find((p) => p.id === oldItem.id);
+      if (liveProd && (liveProd.stock === undefined || liveProd.stock > 0)) {
+        const qty = Math.min(oldItem.quantity || 1, liveProd.stock !== undefined ? liveProd.stock : 99);
+        addToCart(liveProd, qty, oldItem.optionsSelected || {}, oldItem.comboItems || [], oldItem.note || "");
+        added += qty;
+      } else {
+        skipped += 1;
+      }
+    });
+    if (added === 0) {
+      alert("Los productos de ese pedido ya no están disponibles en este momento.");
+      return;
+    }
+    setIsTrackModalOpen(false);
+    if (window.innerWidth >= 768) {
+      setCartOpen(true);
+    } else {
+      setActiveMobileTab("cart");
+    }
+    setRepeatToast(
+      skipped > 0
+        ? `Se agregaron ${added} producto(s) al carrito (${skipped} ya no disponibles).`
+        : `¡Listo! Repetimos tu pedido #${recentOrder.orderNumber} en el carrito.`
+    );
+    setTimeout(() => setRepeatToast(""), 4000);
+  };
 
   const categoriesListToUse = categoriesList.length > 0 ? categoriesList : [
     { id: "platos", name: "Platos Principales" },
@@ -305,7 +395,7 @@ export const ClientMenu = () => {
     ? products.find((p) => p.id === businessConfig.homeBannerProductId)
     : null;
 
-  const bannerImage = businessConfig.homeBannerUrl || (linkedProduct?.imageUrl) || "https://lh3.googleusercontent.com/aida-public/AB6AXuAYoGneI4pI-8Eb4DtGVQMxjlTNo52gDYIAxGrJNq7ksf6zNzl2jp2VhKCHFbDiYJHr1briONU3QRmwFZKtD4h27ye2k5Hc01jJ97ROubdyCKfeWPKE3rxXkuJO7G3uY3BE1vqJYN9CwKG20LfLvW0cDU5Umkv9PBK7tUGOyf6he8x7nDXZyuy726F5d90MYjywFlC-8ct19Tu8UIWdoTyv_53NgrsKstqNUc0gDUmMYV76Mhr0_vWv4XzjASfA5GfKvqyxNifhWWQ";
+  const bannerImage = businessConfig.homeBannerUrl || (linkedProduct?.imageUrl) || "";
 
   const bannerTitle = businessConfig.homeBannerTitle || (linkedProduct ? `¡Prueba nuestro/a ${linkedProduct.name}!` : "¡Descuentos Progresivos en todo el Menú!");
 
@@ -376,6 +466,11 @@ export const ClientMenu = () => {
     e.preventDefault();
     if (cart.length === 0) return;
 
+    if (!openStatus.canOrder) {
+      alert(openStatus.detailText || "El local se encuentra cerrado en este momento.");
+      return;
+    }
+
     if (!customerName || !customerPhone) {
       alert("Por favor ingresa tu nombre y número de teléfono.");
       return;
@@ -438,6 +533,16 @@ export const ClientMenu = () => {
       const cleanPhone = businessConfig.whatsappNumber.replace(/\D/g, "");
       const encodedMsg = formatWhatsAppMessage(orderData, totals, businessConfig);
       const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodedMsg}`;
+
+      // Guardar en historial local para "Seguir" y "Repetir pedido" en 1 clic
+      registerRecentOrder({
+        id: docRef.id,
+        orderNumber,
+        total: totals.total,
+        serviceMode,
+        tableNumber: serviceMode === "dinein" ? tableNumber : "",
+        items: cart
+      });
 
       setOrderSuccess({
         id: docRef.id,
@@ -515,32 +620,53 @@ export const ClientMenu = () => {
 
   return (
     <div className="min-h-screen bg-pizza-charcoal text-pizza-dark pb-24 relative">
+      {/* Notificación flotante al repetir pedido */}
+      {repeatToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] bg-pizza-dark text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-2xl border border-white/15 flex items-center gap-2 keep-white">
+          <RotateCcw size={14} className="text-pizza-gold shrink-0" />
+          <span>{repeatToast}</span>
+        </div>
+      )}
+
       {/* -------------------- INTERFAZ DESKTOP (MD y superior) -------------------- */}
       <div className="hidden md:block">
         {/* Navbar de marca */}
-        <header className="sticky top-0 z-40 bg-pizza-charcoal/90 backdrop-blur-xl border-b border-gray-200/50 px-6 py-4 flex items-center justify-between">
-          <div onClick={handleLogoClick} className="flex items-center gap-2 cursor-pointer select-none" title="Acceso Personal">
-            {businessConfig.logoUrl ? (
-              <img 
-                src={businessConfig.logoUrl} 
-                alt="Logo" 
-                className="w-8 h-8 rounded-full object-cover border border-gray-200" 
-                onError={(e) => { e.target.style.display = 'none'; }} 
-              />
-            ) : (
-              <span className="text-2xl">🌶️</span>
-            )}
-            <div>
-              <h1 className="font-pizza-title text-xl font-bold text-pizza-dark leading-none">
-                {businessConfig.name || "GloryChef"}
-              </h1>
-              <span className="text-[10px] text-pizza-red font-medium uppercase tracking-wider">
-                Auténtico Sabor
-              </span>
+        <header className="sticky top-0 z-40 bg-pizza-charcoal/90 backdrop-blur-xl border-b border-gray-200/50 px-6 py-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div onClick={handleLogoClick} className="flex items-center gap-2 cursor-pointer select-none" title="Acceso Personal">
+              {businessConfig.logoUrl ? (
+                <img 
+                  src={businessConfig.logoUrl} 
+                  alt="Logo" 
+                  className="w-8 h-8 rounded-full object-cover border border-gray-200" 
+                  onError={(e) => { e.target.style.display = 'none'; }} 
+                />
+              ) : (
+                <span className="text-2xl">🌶️</span>
+              )}
+              <div>
+                <h1 className="font-pizza-title text-xl font-bold text-pizza-dark leading-none">
+                  {businessConfig.name || "GloryChef"}
+                </h1>
+                <span className="text-[10px] text-pizza-red font-medium uppercase tracking-wider">
+                  Auténtico Sabor
+                </span>
+              </div>
             </div>
+            <OpenStatusBadge openStatus={openStatus} />
           </div>
 
           <div className="flex items-center gap-3">
+            {recentOrders.length > 0 && (
+              <button
+                onClick={() => handleRepeatOrder(recentOrders[0])}
+                className="flex items-center gap-1.5 bg-pizza-gold/10 border border-pizza-gold/25 hover:bg-pizza-gold/20 text-pizza-dark text-xs font-bold py-2.5 px-3.5 rounded-xl transition-all cursor-pointer"
+                title={`Repetir Orden #${recentOrders[0].orderNumber}`}
+              >
+                <RotateCcw size={13} className="text-pizza-red" />
+                Repetir último
+              </button>
+            )}
             <button
               onClick={() => setIsTrackModalOpen(true)}
               className="flex items-center gap-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-pizza-dark/80 text-xs font-bold py-2.5 px-4 rounded-xl transition-all cursor-pointer"
@@ -562,6 +688,25 @@ export const ClientMenu = () => {
             </button>
           </div>
         </header>
+
+        {/* Barra de mesa detectada por QR */}
+        {urlTableName && (
+          <div className="bg-pizza-red/10 border-b border-pizza-red/20 px-6 py-2.5 flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 font-bold text-pizza-dark">
+              <Utensils size={14} className="text-pizza-red" />
+              <span>
+                Pedido directo en mesa: <strong className="text-pizza-red">{tableNumber || urlTableName}</strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUrlTableName("")}
+              className="text-[11px] font-bold text-pizza-red hover:underline cursor-pointer border-0 bg-transparent"
+            >
+              Cambiar modalidad
+            </button>
+          </div>
+        )}
 
         {/* Hero Banner */}
         <section className="px-6 pt-8 pb-4">
@@ -638,11 +783,17 @@ export const ClientMenu = () => {
 
             {/* Abstract background shape */}
             <div className="absolute top-0 right-0 w-1/2 h-full hidden lg:block pointer-events-none select-none">
-              <img 
-                className={`w-full h-full object-cover ${(businessConfig.homeBannerUrl || linkedProduct?.imageUrl) ? "opacity-95 rounded-r-[32px] [mask-image:linear-gradient(to_right,transparent,black_15%)]" : "opacity-12 mix-blend-multiply"}`} 
-                alt="Banner Especial"
-                src={bannerImage}
-              />
+              {bannerImage ? (
+                <SafeImage
+                  className="w-full h-full object-cover opacity-95 rounded-r-[32px] [mask-image:linear-gradient(to_right,transparent,black_15%)]"
+                  fallbackClassName="rounded-r-[32px] opacity-35"
+                  alt="Banner Especial"
+                  src={bannerImage}
+                  iconSize={48}
+                />
+              ) : (
+                <div className="w-full h-full rounded-r-[32px] bg-gradient-to-l from-pizza-red/12 via-orange-200/15 to-transparent" />
+              )}
             </div>
           </div>
         </section>
@@ -769,10 +920,11 @@ export const ClientMenu = () => {
                   className={`bg-white rounded-3xl overflow-hidden border border-gray-150 hover:border-gray-250 hover:shadow-md transition-all duration-300 flex flex-col group ${isOutOfStock ? "opacity-60" : ""}`}
                 >
                   <div className="relative aspect-video w-full overflow-hidden bg-gray-50">
-                    <img
+                    <SafeImage
                       src={prod.imageUrl}
                       alt={prod.name}
                       className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ${isOutOfStock ? "grayscale" : ""}`}
+                      iconSize={32}
                     />
                     {hasDiscount && !isOutOfStock && (
                       <div className="absolute top-4 left-4 bg-pizza-red text-white text-[10px] font-black px-2.5 py-1 rounded-full uppercase tracking-wider shadow-lg flex items-center gap-1 keep-white">
@@ -846,23 +998,26 @@ export const ClientMenu = () => {
       {/* -------------------- INTERFAZ MÓVIL (Menor a MD) -------------------- */}
       <div className="md:hidden flex flex-col min-h-screen pb-16 text-pizza-dark">
         {/* Cabecera Móvil Estilo Stitch */}
-        <header className="sticky top-0 z-40 bg-pizza-charcoal/90 backdrop-blur-xl border-b border-gray-200/50 px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-40 bg-pizza-charcoal/90 backdrop-blur-xl border-b border-gray-200/50 px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               onClick={() => setInfoDrawerOpen(true)}
-              className="p-2 hover:bg-gray-100 rounded-xl text-pizza-dark/75 hover:text-pizza-dark cursor-pointer border-0 bg-transparent"
+              className="p-2 hover:bg-gray-100 rounded-xl text-pizza-dark/75 hover:text-pizza-dark cursor-pointer border-0 bg-transparent shrink-0"
             >
               <Menu size={20} />
             </button>
-            <span 
-              onClick={handleLogoClick}
-              className="font-pizza-title text-base font-black uppercase tracking-wider text-pizza-red cursor-pointer select-none"
-            >
-              {businessConfig.name || "Q'Pique"}
-            </span>
+            <div className="min-w-0 flex flex-col items-start">
+              <span 
+                onClick={handleLogoClick}
+                className="font-pizza-title text-base font-black uppercase tracking-wider text-pizza-red cursor-pointer select-none truncate max-w-[160px]"
+              >
+                {businessConfig.name || "GloryChef"}
+              </span>
+              <OpenStatusBadge openStatus={openStatus} compact />
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => setActiveMobileTab("cart")}
               className="relative p-2 hover:bg-gray-100 rounded-xl text-pizza-red cursor-pointer border-0 bg-transparent flex items-center justify-center"
@@ -878,6 +1033,23 @@ export const ClientMenu = () => {
           </div>
         </header>
 
+        {/* Barra móvil de mesa detectada por QR */}
+        {urlTableName && (
+          <div className="bg-pizza-red/10 border-b border-pizza-red/20 px-4 py-2 flex items-center justify-between text-[11px]">
+            <span className="flex items-center gap-1.5 font-bold text-pizza-dark">
+              <Utensils size={13} className="text-pizza-red" />
+              Mesa QR: <strong className="text-pizza-red">{tableNumber || urlTableName}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setUrlTableName("")}
+              className="text-[10px] font-bold text-pizza-red underline cursor-pointer border-0 bg-transparent"
+            >
+              Cambiar
+            </button>
+          </div>
+        )}
+
         {/* Contenido de Pestañas Móviles */}
         <div className="flex-1 px-4 py-4 overflow-y-auto">
           {activeMobileTab === "home" && (
@@ -885,13 +1057,17 @@ export const ClientMenu = () => {
               {/* Gran Banner de bienvenida con Descuentos Progresivos de Stitch */}
               <div 
                 onClick={handleBannerClick}
-                className={`relative w-full min-h-[220px] rounded-3xl overflow-hidden shadow-lg group ${linkedProduct ? "cursor-pointer" : ""}`}
+                className={`relative w-full min-h-[220px] rounded-3xl overflow-hidden shadow-lg group bg-gradient-to-br from-[#1f1a18] via-[#2c1912] to-pizza-red/80 ${linkedProduct ? "cursor-pointer" : ""}`}
               >
-                <img 
-                  alt="Imagen del Banner" 
-                  className="absolute inset-0 w-full h-full object-cover" 
-                  src={bannerImage}
-                />
+                {bannerImage && (
+                  <SafeImage
+                    alt="Imagen del Banner"
+                    className="absolute inset-0 w-full h-full object-cover"
+                    fallbackClassName="absolute inset-0 opacity-20"
+                    src={bannerImage}
+                    iconSize={40}
+                  />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent flex flex-col justify-end p-5 text-left">
                   <span className="text-white/80 font-bold text-[9px] uppercase tracking-widest mb-1 keep-white">
                     {linkedProduct ? "Recomendado" : "Tu Próximo Nivel"}
@@ -1040,8 +1216,8 @@ export const ClientMenu = () => {
                         key={prod.id} 
                         className={`w-40 bg-white border border-gray-200 rounded-2xl p-3 flex flex-col justify-between shrink-0 hover:border-pizza-red/40 transition-all ${isOutOfStock ? "opacity-60" : ""}`}
                       >
-                        <div className="aspect-video w-full rounded-xl overflow-hidden bg-pizza-dark relative mb-2">
-                          <img src={prod.imageUrl} alt={prod.name} className={`w-full h-full object-cover ${isOutOfStock ? "grayscale" : ""}`} />
+                        <div className="aspect-video w-full rounded-xl overflow-hidden bg-gray-50 relative mb-2">
+                          <SafeImage src={prod.imageUrl} alt={prod.name} className={`w-full h-full object-cover ${isOutOfStock ? "grayscale" : ""}`} iconSize={20} />
                           {isOutOfStock && (
                             <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
                               <span className="bg-pizza-red text-white text-[8px] font-bold px-1.5 py-0.5 rounded uppercase keep-white">
@@ -1149,7 +1325,7 @@ export const ClientMenu = () => {
                       >
                         {/* Contenedor de Imagen */}
                         <div className="w-24 h-24 rounded-2xl overflow-hidden flex-none bg-gray-50 relative">
-                          <img src={prod.imageUrl} alt={prod.name} className={`w-full h-full object-cover ${isOutOfStock ? "grayscale" : ""}`} />
+                          <SafeImage src={prod.imageUrl} alt={prod.name} className={`w-full h-full object-cover ${isOutOfStock ? "grayscale" : ""}`} iconSize={22} />
                           {prod.discount > 0 && !isOutOfStock && (
                             <span className="absolute top-1.5 left-1.5 bg-pizza-red text-[8px] font-black px-2 py-0.5 rounded-full text-white keep-white shadow-sm">
                               -{prod.discount}%
@@ -1502,6 +1678,14 @@ export const ClientMenu = () => {
                       </div>
                     ))}
                   </div>
+                  {/* Sugerencias para complementar el pedido (Upselling móvil) */}
+                  <UpsellSection
+                    products={products}
+                    cart={cart}
+                    currency={businessConfig.currency}
+                    onQuickAdd={handleQuickAddUpsell}
+                  />
+
                   {/* Modalidad de Entrega en mobile (Estilo Claro) */}
                   <div className="space-y-2 pt-4 border-t border-gray-200">
                     <label className="block text-[9px] font-bold uppercase tracking-wider text-gray-400">
@@ -1581,11 +1765,14 @@ export const ClientMenu = () => {
                           className="w-full bg-white border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs text-pizza-dark focus:outline-none focus:border-pizza-red"
                         >
                           <option value="">Selecciona tu Mesa</option>
-                          {tablesList.map((t) => (
-                            <option key={t.id} value={t.name} disabled={t.status === "ocupada"}>
-                              {t.name} {t.status === "ocupada" ? "(Ocupada)" : "(Libre)"}
-                            </option>
-                          ))}
+                          {tablesList.map((t) => {
+                            const isFromQr = urlTableName && t.name === tableNumber;
+                            return (
+                              <option key={t.id} value={t.name} disabled={t.status === "ocupada" && !isFromQr}>
+                                {t.name} {isFromQr ? "(Tu mesa QR)" : t.status === "ocupada" ? "(Ocupada)" : "(Libre)"}
+                              </option>
+                            );
+                          })}
                         </select>
                       )}
 
@@ -1615,7 +1802,7 @@ export const ClientMenu = () => {
                                 : "bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
                             }`}
                           >
-                            📱 Yape/Plin
+                            📱 Pago QR
                           </button>
                           <button
                             type="button"
@@ -1629,16 +1816,27 @@ export const ClientMenu = () => {
                             💳 Transf.
                           </button>
                         </div>
-                        {paymentMethod === "yape" && businessConfig.yapeQrUrl && (
-                          <div className="mt-4 flex flex-col items-center justify-center p-4 bg-white border border-gray-200 rounded-2xl gap-2 text-center">
-                            <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Escanea el QR para pagar con Yape o Plin</span>
-                            <div className="w-40 h-40 bg-white rounded-xl p-2 flex items-center justify-center shadow-lg border border-gray-200">
-                              <img src={businessConfig.yapeQrUrl} alt="QR Yape" className="w-full h-full object-contain" />
-                            </div>
-                          </div>
+                        {paymentMethod === "yape" && (
+                          <QrPaymentCard
+                            qrUrl={businessConfig.yapeQrUrl}
+                            amount={totals.total}
+                            currency={businessConfig.currency}
+                            restaurantName={businessConfig.name}
+                          />
                         )}
                       </div>
                     </div>
+
+                    {!openStatus.isOpen && (
+                      <div className={`p-3 rounded-2xl border text-[11px] flex items-start gap-2 ${
+                        openStatus.canOrder
+                          ? "bg-amber-50 border-amber-200 text-amber-800"
+                          : "bg-red-50 border-red-200 text-red-700"
+                      }`}>
+                        <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                        <span>{openStatus.detailText || openStatus.badgeText}</span>
+                      </div>
+                    )}
 
                     {/* Resumen de totales */}
                     <div className="bg-white border border-gray-200 rounded-2xl p-4 space-y-2 mt-4 text-xs shadow-sm text-pizza-dark">
@@ -1669,14 +1867,16 @@ export const ClientMenu = () => {
 
                     <button
                       type="submit"
-                      disabled={loadingOrder}
-                      className="w-full bg-pizza-red hover:bg-pizza-red/90 text-white rounded-2xl py-3.5 font-bold text-xs transition-all cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-pizza-red/20 disabled:opacity-50 border-0"
+                      disabled={loadingOrder || !openStatus.canOrder}
+                      className="w-full bg-pizza-red hover:bg-pizza-red/90 text-white rounded-2xl py-3.5 font-bold text-xs transition-all cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-pizza-red/20 disabled:opacity-50 border-0 keep-white"
                     >
                       {loadingOrder ? (
                         <>
                           <Loader2 size={14} className="animate-spin" />
                           Procesando...
                         </>
+                      ) : !openStatus.canOrder ? (
+                        <>Local Cerrado ({openStatus.badgeText})</>
                       ) : (
                         <>
                           Realizar Pedido
@@ -1728,6 +1928,18 @@ export const ClientMenu = () => {
                   </div>
                 )}
               </div>
+
+              {/* Pedidos recientes guardados en este dispositivo */}
+              {recentOrders.length > 0 && (
+                <div className="bg-white border border-gray-200 rounded-3xl p-4 shadow-sm">
+                  <RecentOrdersList
+                    orders={recentOrders}
+                    currency={businessConfig.currency}
+                    onTrack={(id) => { window.location.hash = `#/track/${id}`; }}
+                    onRepeat={handleRepeatOrder}
+                  />
+                </div>
+              )}
 
               {trackResults.length > 0 && (
                 <div className="space-y-3">
@@ -1968,7 +2180,7 @@ export const ClientMenu = () => {
             {/* Cabecera con Imagen (si existe) */}
             {selectedProduct.imageUrl ? (
               <div className="relative h-44 w-full shrink-0">
-                <img src={selectedProduct.imageUrl} alt={selectedProduct.name} className="w-full h-full object-cover" />
+                <SafeImage src={selectedProduct.imageUrl} alt={selectedProduct.name} className="w-full h-full object-cover" iconSize={36} />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
                 <div className="absolute bottom-4 left-5 right-5 text-left">
                   <h3 className="font-pizza-title text-xl font-bold text-white drop-shadow keep-white">
@@ -2247,6 +2459,14 @@ export const ClientMenu = () => {
                     ))}
                   </div>
 
+                  {/* Sugerencias para complementar el pedido (Upselling desktop) */}
+                  <UpsellSection
+                    products={products}
+                    cart={cart}
+                    currency={businessConfig.currency}
+                    onQuickAdd={handleQuickAddUpsell}
+                  />
+
                   {/* Cupón */}
                   <form onSubmit={handleApplyCoupon} className="pt-4 border-t border-gray-200 space-y-2">
                     <label className="block text-[10px] font-bold uppercase tracking-wider text-gray-400">
@@ -2389,11 +2609,14 @@ export const ClientMenu = () => {
                           className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3.5 py-2.5 text-pizza-dark text-xs focus:outline-none focus:border-pizza-red focus:ring-1 focus:ring-pizza-red"
                         >
                           <option value="">Selecciona tu Mesa</option>
-                          {tablesList.map((t) => (
-                            <option key={t.id} value={t.name} disabled={t.status === "ocupada"}>
-                              {t.name} {t.status === "ocupada" ? "(Ocupada)" : "(Libre)"}
-                            </option>
-                          ))}
+                          {tablesList.map((t) => {
+                            const isFromQr = urlTableName && t.name === tableNumber;
+                            return (
+                              <option key={t.id} value={t.name} disabled={t.status === "ocupada" && !isFromQr}>
+                                {t.name} {isFromQr ? "(Tu mesa QR)" : t.status === "ocupada" ? "(Ocupada)" : "(Libre)"}
+                              </option>
+                            );
+                          })}
                         </select>
                       )}
 
@@ -2423,7 +2646,7 @@ export const ClientMenu = () => {
                                 : "bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
                             }`}
                           >
-                            📱 Yape/Plin
+                            📱 Pago QR
                           </button>
                           <button
                             type="button"
@@ -2437,16 +2660,27 @@ export const ClientMenu = () => {
                             💳 Transf.
                           </button>
                         </div>
-                        {paymentMethod === "yape" && businessConfig.yapeQrUrl && (
-                          <div className="mt-4 flex flex-col items-center justify-center p-4 bg-white border border-gray-200 rounded-2xl gap-2 text-center animate-fade-in">
-                            <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Escanea el QR para pagar con Yape o Plin</span>
-                            <div className="w-40 h-40 bg-white rounded-xl p-2 flex items-center justify-center shadow-lg border border-gray-200">
-                              <img src={businessConfig.yapeQrUrl} alt="QR Yape" className="w-full h-full object-contain" />
-                            </div>
-                          </div>
+                        {paymentMethod === "yape" && (
+                          <QrPaymentCard
+                            qrUrl={businessConfig.yapeQrUrl}
+                            amount={totals.total}
+                            currency={businessConfig.currency}
+                            restaurantName={businessConfig.name}
+                          />
                         )}
                       </div>
                     </div>
+
+                    {!openStatus.isOpen && (
+                      <div className={`p-3 rounded-2xl border text-xs flex items-start gap-2 ${
+                        openStatus.canOrder
+                          ? "bg-amber-50 border-amber-200 text-amber-800"
+                          : "bg-red-50 border-red-200 text-red-700"
+                      }`}>
+                        <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                        <span>{openStatus.detailText || openStatus.badgeText}</span>
+                      </div>
+                    )}
 
                     {/* Resumen de totales */}
                     <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 space-y-2 mt-4 text-xs text-pizza-dark shadow-xs">
@@ -2484,7 +2718,7 @@ export const ClientMenu = () => {
 
                     <button
                       type="submit"
-                      disabled={loadingOrder}
+                      disabled={loadingOrder || !openStatus.canOrder}
                       className="w-full bg-pizza-red hover:bg-pizza-red/90 text-white rounded-2xl py-4 font-bold text-sm transition-all cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-pizza-red/20 disabled:opacity-50 border-0 keep-white"
                     >
                       {loadingOrder ? (
@@ -2492,6 +2726,8 @@ export const ClientMenu = () => {
                           <Loader2 size={16} className="animate-spin" />
                           Procesando Pedido...
                         </>
+                      ) : !openStatus.canOrder ? (
+                        <>Local Cerrado ({openStatus.badgeText})</>
                       ) : (
                         <>
                           Realizar Pedido &amp; Validar
@@ -2600,6 +2836,21 @@ export const ClientMenu = () => {
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Pedidos recientes guardados en este dispositivo */}
+            {recentOrders.length > 0 && (
+              <div className="mt-5 pt-4 border-t border-gray-100">
+                <RecentOrdersList
+                  orders={recentOrders}
+                  currency={businessConfig.currency}
+                  onTrack={(id) => {
+                    window.location.hash = `#/track/${id}`;
+                    setIsTrackModalOpen(false);
+                  }}
+                  onRepeat={handleRepeatOrder}
+                />
               </div>
             )}
           </div>

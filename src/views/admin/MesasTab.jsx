@@ -3,8 +3,9 @@ import { setDoc, updateDoc, deleteDoc } from "firebase/firestore";
 import { rDoc } from "../../firebase/tenant";
 import { formatCurrency } from "../../utils/formatters";
 import { TableGraphic } from "../../components/TableGraphic";
+import { TableQrPrintModal } from "../../components/TableQrPrintModal";
 import { tableShapeFor } from "../../utils/tables";
-import { Edit2, Trash2, Plus, MapPin, Users, ShoppingBag, X, Clock, Check } from "lucide-react";
+import { Edit2, Trash2, Plus, MapPin, Users, ShoppingBag, X, Clock, Check, QrCode } from "lucide-react";
 
 const slugify = (text) =>
   text.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
@@ -24,6 +25,7 @@ export const MesasTab = ({
   zonesList,
   openByTable,
   currency,
+  restaurantName = "GloryChef",
   user,
   logAuditEvent,
   onTakeOrder
@@ -34,6 +36,7 @@ export const MesasTab = ({
   const [tableForm, setTableForm] = useState(emptyTableForm);
   const [editingTable, setEditingTable] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [qrModalTables, setQrModalTables] = useState(null);
   const [nowSec] = useState(() => Math.floor(Date.now() / 1000));
 
   const zoneById = Object.fromEntries(zonesList.map((z) => [z.id, z]));
@@ -258,6 +261,15 @@ export const MesasTab = ({
           <div className="flex items-center gap-3 text-[10px] font-bold text-white/50">
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Libre</span>
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-pizza-red" /> Ocupada</span>
+            {tablesList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setQrModalTables(visibleTables.length > 0 ? visibleTables : tablesList)}
+                className="flex items-center gap-1.5 bg-pizza-red/15 hover:bg-pizza-red text-pizza-red hover:text-white border border-pizza-red/30 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer"
+              >
+                <QrCode size={13} /> Códigos QR
+              </button>
+            )}
           </div>
         </div>
 
@@ -344,6 +356,13 @@ export const MesasTab = ({
             <button onClick={() => { onTakeOrder(selected); setSelected(null); }} className="w-full flex items-center justify-center gap-2 bg-pizza-red hover:bg-pizza-red/90 text-white font-bold text-sm py-3 rounded-xl cursor-pointer">
               <ShoppingBag size={16} /> {openByTable[selected.name] ? "Agregar pedido" : "Tomar pedido"}
             </button>
+            <button
+              type="button"
+              onClick={() => { setQrModalTables([selected]); setSelected(null); }}
+              className="w-full flex items-center justify-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white font-bold text-xs py-2.5 rounded-xl cursor-pointer"
+            >
+              <QrCode size={14} className="text-pizza-red" /> Ver / Imprimir QR de esta mesa
+            </button>
             <div className="grid grid-cols-3 gap-2">
               <button onClick={() => handleToggleStatus(selected)} className="bg-white/5 hover:bg-white/10 rounded-xl py-2.5 text-[11px] font-bold cursor-pointer">
                 {selected.status === "ocupada" ? "Liberar" : "Ocupar"}
@@ -353,6 +372,14 @@ export const MesasTab = ({
             </div>
           </div>
         </div>
+      )}
+
+      {qrModalTables && (
+        <TableQrPrintModal
+          tables={qrModalTables}
+          restaurantName={restaurantName}
+          onClose={() => setQrModalTables(null)}
+        />
       )}
     </div>
   );

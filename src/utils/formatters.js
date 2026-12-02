@@ -8,7 +8,7 @@ export const formatCurrency = (amount, currency = "USD") => {
       currency: currency,
       minimumFractionDigits: 2
     }).format(amount);
-  } catch (e) {
+  } catch {
     // Fallback para símbolos o códigos de moneda no estándar (ej: "Bs", "S/.", "$")
     const formatted = new Intl.NumberFormat("es-PE", {
       style: "decimal",
@@ -91,8 +91,8 @@ export const formatWhatsAppMessage = (order, totals, config) => {
   let paymentText;
   if (order.paymentMethod === "cash") {
     paymentText = "💵 Efectivo";
-  } else if (order.paymentMethod === "yape") {
-    paymentText = "📱 Yape / Plin";
+  } else if (order.paymentMethod === "yape" || order.paymentMethod === "qr") {
+    paymentText = "📱 Pago QR (Simple / BNB)";
   } else {
     paymentText = "💳 Transferencia Bancaria";
   }
@@ -124,11 +124,11 @@ export const parseComboItem = (itemText) => {
 
 /**
  * Obtiene el ajuste de precio de un valor de opción.
- * Ejemplo: "Familiar (+ $5.00)" o "Familiar (+$5.00)" o "Mediana (+3.00)" -> 5.00 o 3.00
+ * Ejemplo: "Familiar (+ BOB 20.00)", "Familiar (+ $5.00)" o "Mediana (+3.00)" -> 20, 5 o 3
  */
 export const getOptionPriceAdjustment = (optionValue) => {
   if (!optionValue) return 0;
-  const regex = /\(\+\s*\$?\s*([0-9.]+)\)/;
+  const regex = /\(\+\s*(?:[A-Za-z$€£S/.]+\s*)?([0-9]+(?:\.[0-9]+)?)\)/;
   const match = optionValue.match(regex);
   if (match) {
     const val = parseFloat(match[1]);
@@ -144,7 +144,7 @@ export const getProductPriceWithExtras = (product, optsSelected) => {
   if (!product) return 0;
   let optionExtra = 0;
   if (product.options && optsSelected) {
-    Object.entries(optsSelected).forEach(([groupName, selectedVal]) => {
+    Object.values(optsSelected).forEach((selectedVal) => {
       optionExtra += getOptionPriceAdjustment(selectedVal);
     });
   }

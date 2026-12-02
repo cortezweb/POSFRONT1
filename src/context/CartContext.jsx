@@ -4,23 +4,48 @@ import { rDoc, useRestaurantId } from "../firebase/tenant";
 import { onSnapshot } from "firebase/firestore";
 import { getProductPriceWithExtras } from "../utils/formatters";
 import { applyBranding } from "../utils/branding";
+import {
+  loadClientProfile,
+  saveClientProfile,
+  loadRecentOrders,
+  saveRecentOrder,
+  resolveTableFromUrl
+} from "../utils/clientStorage";
 
 const CartContext = createContext();
 
 export const useCart = () => useContext(CartContext);
 
 export const CartProvider = ({ children }) => {
+  const restaurantId = useRestaurantId();
+  const initialUrlTable = resolveTableFromUrl();
+  const initialProfile = loadClientProfile(restaurantId);
+
   const [cart, setCart] = useState([]);
   const [couponCode, setCouponCode] = useState("");
   const [couponDiscount, setCouponDiscount] = useState(0); // Porcentaje (0-100)
   const [shippingCost, setShippingCost] = useState(0);
   const [shippingDistance, setShippingDistance] = useState(0);
-  const [serviceMode, setServiceMode] = useState("pickup"); // 'pickup' | 'delivery' | 'dinein'
-  const [tableNumber, setTableNumber] = useState("");
-  const [customerName, setCustomerName] = useState("");
-  const [customerPhone, setCustomerPhone] = useState("");
-  const [customerAddress, setCustomerAddress] = useState("");
-  const [customerCoords, setCustomerCoords] = useState(null);
+  const [urlTableName, setUrlTableName] = useState(initialUrlTable);
+  const [serviceMode, setServiceMode] = useState(initialUrlTable ? "dinein" : "pickup"); // 'pickup' | 'delivery' | 'dinein'
+  const [tableNumber, setTableNumber] = useState(initialUrlTable);
+  const [customerName, setCustomerName] = useState(initialProfile?.customerName || "");
+  const [customerPhone, setCustomerPhone] = useState(initialProfile?.customerPhone || "");
+  const [customerAddress, setCustomerAddress] = useState(initialProfile?.customerAddress || "");
+  const [customerCoords, setCustomerCoords] = useState(initialProfile?.customerCoords || null);
+  const [recentOrders, setRecentOrders] = useState(() => loadRecentOrders(restaurantId));
+  const [loadedRid, setLoadedRid] = useState(restaurantId);
+
+  // Sincronizar perfil y pedidos recientes cuando cambia de restaurante (sin setState en effect)
+  if (loadedRid !== restaurantId) {
+    setLoadedRid(restaurantId);
+    const p = loadClientProfile(restaurantId);
+    setCustomerName(p?.customerName || "");
+    setCustomerPhone(p?.customerPhone || "");
+    setCustomerAddress(p?.customerAddress || "");
+    setCustomerCoords(p?.customerCoords || null);
+    setRecentOrders(loadRecentOrders(restaurantId));
+  }
   
   // Parámetros del negocio leídos en tiempo real de Firestore
   const [businessConfig, setBusinessConfig] = useState({
@@ -48,7 +73,21 @@ export const CartProvider = ({ children }) => {
     serviceModes: { delivery: true, pickup: true, dineIn: true, tableNumbers: 15, tableLabel: "Mesa" }
   });
 
-  const restaurantId = useRestaurantId();
+  // Guardar automáticamente los datos del cliente en este dispositivo
+  useEffect(() => {
+    if (!customerName && !customerPhone && !customerAddress && !customerCoords) return;
+    saveClientProfile(restaurantId, {
+      customerName,
+      customerPhone,
+      customerAddress,
+      customerCoords
+    });
+  }, [restaurantId, customerName, customerPhone, customerAddress, customerCoords]);
+
+  const registerRecentOrder = (orderSummary) => {
+    const updated = saveRecentOrder(restaurantId, orderSummary);
+    setRecentOrders(updated);
+  };
 
   // Suscribirse a los cambios de configuración (del restaurante activo)
   useEffect(() => {
@@ -152,8 +191,10 @@ export const CartProvider = ({ children }) => {
     setCouponDiscount(0);
     setShippingCost(0);
     setShippingDistance(0);
-    setTableNumber("");
-    setCustomerCoords(null);
+    // Si el cliente entró por QR de mesa, conservamos su mesa preseleccionada
+    if (!urlTableName) {
+      setTableNumber("");
+    }
   };
 
   const applyCoupon = (code) => {
@@ -255,6 +296,8 @@ export const CartProvider = ({ children }) => {
         setServiceMode,
         tableNumber,
         setTableNumber,
+        urlTableName,
+        setUrlTableName,
         customerName,
         setCustomerName,
         customerPhone,
@@ -263,6 +306,8 @@ export const CartProvider = ({ children }) => {
         setCustomerAddress,
         customerCoords,
         setCustomerCoords,
+        recentOrders,
+        registerRecentOrder,
         businessConfig,
         getTotals
       }}

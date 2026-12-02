@@ -2481,6 +2481,7 @@ export const AdminView = ({ user, role, permissions, onLogout }) => {
                 zonesList={zonesList}
                 openByTable={openByTable}
                 currency={businessConfig.currency}
+                restaurantName={businessConfig.name}
                 user={user}
                 logAuditEvent={logAuditEvent}
                 onTakeOrder={handleTakeTableOrder}
